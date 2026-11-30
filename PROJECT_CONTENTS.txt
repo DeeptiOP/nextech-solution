@@ -1,0 +1,9 @@
+Android Studio project
+- app module and Gradle setup
+- Kotlin MainActivity with WebView
+- local HTML demo asset
+- geolocation prompt and Android file picker handling
+- Android permissions and app theme
+- README run/setup notes
+- Firebase integration checklist
+- Firestore rules starter (deny-all)

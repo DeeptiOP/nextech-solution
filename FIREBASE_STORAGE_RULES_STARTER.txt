@@ -1,0 +1,91 @@
+// Firebase Storage rules starter for private job-completion photos.
+// Review with the deployed Firestore rules before publishing.
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null
+        && request.auth.token.phone_number is string;
+    }
+
+    function callerPhone() {
+      return request.auth.token.phone_number;
+    }
+
+    function callerProfile() {
+      return firestore.get(
+        /databases/(default)/documents/users/$(callerPhone())
+      ).data;
+    }
+
+    function activeUser() {
+      return signedIn()
+        && (
+          callerProfile().get('active', false) == true
+          || (
+            callerProfile().get('active', '') is string
+            && callerProfile().get('active', '') == 'true'
+          )
+        );
+    }
+
+    function callerRole() {
+      return callerProfile().get('role', 'technician');
+    }
+
+    function owner() {
+      return activeUser() && callerRole() == 'owner';
+    }
+
+    function jobPath(jobId) {
+      return /databases/(default)/documents/jobs/$(jobId);
+    }
+
+    function jobExists(jobId) {
+      return firestore.exists(jobPath(jobId));
+    }
+
+    function job(jobId) {
+      return firestore.get(jobPath(jobId)).data;
+    }
+
+    function assignedEmployee(jobId) {
+      return activeUser()
+        && callerRole() in ['head', 'technician']
+        && jobExists(jobId)
+        && callerPhone() in job(jobId).get('members', []);
+    }
+
+    function canReadJobPhotos(jobId) {
+      return owner() || assignedEmployee(jobId);
+    }
+
+    match /job-completions/{jobId}/{attemptId}/{fileName} {
+      allow read: if canReadJobPhotos(jobId);
+
+      allow create: if assignedEmployee(jobId)
+        && job(jobId).get('status', '') == 'In Progress'
+        && attemptId.matches('[0-9a-f-]{36}')
+        && fileName.matches('[0-9a-f-]{36}')
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && request.resource.contentType.matches(
+          'image/(jpeg|png|webp|heic|heif|avif)'
+        )
+        && request.resource.metadata.keys().hasOnly([
+          'attemptId',
+          'uploaderPhone'
+        ])
+        && request.resource.metadata.get('attemptId', '') == attemptId
+        && request.resource.metadata.get('uploaderPhone', '') == callerPhone();
+
+      allow update: if false;
+
+      allow delete: if assignedEmployee(jobId)
+        && resource.metadata.get('uploaderPhone', '') == callerPhone()
+        && !firestore.exists(
+          /databases/(default)/documents/jobs/$(jobId)/completionAttempts/$(attemptId)
+        );
+    }
+  }
+}

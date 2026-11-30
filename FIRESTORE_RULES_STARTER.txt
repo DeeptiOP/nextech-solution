@@ -1,0 +1,1609 @@
+// Firestore rules starter for the current phone-authenticated app.
+// Includes users, attendance, and the job completion review workflow.
+// Merge into deployed rules; do not publish without reviewing all module rules.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null
+        && request.auth.token.phone_number is string;
+    }
+
+    function callerPhone() {
+      return request.auth.token.phone_number;
+    }
+
+    function callerProfile() {
+      return get(
+        /databases/$(database)/documents/users/$(callerPhone())
+      ).data;
+    }
+
+    function callerRole() {
+      return callerProfile().get('role', 'technician');
+    }
+
+    function callerName() {
+      return callerProfile().get('name', 'Employee');
+    }
+
+    function activeUser() {
+      return signedIn()
+        && callerProfile().get('active', false) == true;
+    }
+
+    function owner() {
+      return activeUser() && callerRole() == 'owner';
+    }
+
+    function validWorkSessionId(workSessionId) {
+      return workSessionId is string
+        && workSessionId.matches(
+          '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+        );
+    }
+
+    function validEmployeeLocation(phone) {
+      let data = request.resource.data;
+      let profile = get(
+        /databases/$(database)/documents/users/$(phone)
+      ).data;
+      let attendance = get(
+        /databases/$(database)/documents/attendance/$(phone)/records/$(data.attendanceDate)
+      ).data;
+      return request.auth != null
+        && request.auth.token.phone_number == phone
+        && profile.get('active', false) == true
+        && profile.get('role', 'technician') in ['head', 'technician']
+        && data.sharingEnabled == true
+        && data.keys().hasOnly([
+          'employeeId',
+          'employeeName',
+          'employeePhone',
+          'latitude',
+          'longitude',
+          'accuracy',
+          'sharingEnabled',
+          'sharingStatus',
+          'jobId',
+          'attendanceDate',
+          'updatedAt',
+          'statusUpdatedAt',
+          'locationSource',
+          'capturedAt',
+          'workSessionId',
+          'historyRecordId',
+          'latestUploadStatus',
+          'historyUploadStatus',
+          'gpsStatus',
+          'networkStatus'
+        ])
+        && data.keys().hasAll([
+          'employeeId',
+          'employeeName',
+          'employeePhone',
+          'latitude',
+          'longitude',
+          'accuracy',
+          'sharingEnabled',
+          'sharingStatus',
+          'jobId',
+          'attendanceDate',
+          'updatedAt',
+          'statusUpdatedAt',
+          'locationSource',
+          'capturedAt',
+          'workSessionId',
+          'historyRecordId',
+          'latestUploadStatus',
+          'historyUploadStatus',
+          'gpsStatus',
+          'networkStatus'
+        ])
+        && data.employeeId == phone
+        && data.employeeName == profile.get('name', 'Employee')
+        && data.employeePhone == phone
+        && data.latitude is number
+        && data.latitude >= -90
+        && data.latitude <= 90
+        && data.longitude is number
+        && data.longitude >= -180
+        && data.longitude <= 180
+        && data.accuracy is number
+        && data.accuracy >= 0
+        && data.accuracy <= 10000
+        && data.sharingEnabled is bool
+        && data.sharingStatus in [
+          'sharing',
+          'stopped',
+          'permission_disabled'
+        ]
+        && data.attendanceDate is string
+        && data.attendanceDate.matches('\\d{4}-\\d{2}-\\d{2}')
+        && data.sharingStatus == 'sharing'
+        && data.jobId is string
+        && data.capturedAt is timestamp
+        && data.capturedAt <= request.time
+        && validWorkSessionId(data.workSessionId)
+        && data.historyRecordId is string
+        && data.historyRecordId.matches('[0-9a-f-]{36}')
+        && data.latestUploadStatus
+          in ['pending', 'uploaded', 'failed']
+        && data.historyUploadStatus
+          in ['pending', 'uploaded', 'failed']
+        && data.gpsStatus in ['acquired', 'unavailable']
+        && data.networkStatus in ['available', 'unavailable']
+        && attendance.status == 'Present'
+        && attendance.trackingStatus == 'active'
+        && attendance.workSessionId == data.workSessionId
+        && attendance.createdAt is timestamp
+        && data.capturedAt >= attendance.createdAt
+        && (
+          data.jobId == ''
+          || (
+            exists(
+              /databases/$(database)/documents/jobs/$(data.jobId)
+            )
+            && phone
+              in get(
+                /databases/$(database)/documents/jobs/$(data.jobId)
+              ).data.get('members', [])
+          )
+        )
+        && data.statusUpdatedAt == request.time
+        && (
+          data.updatedAt == request.time
+          || (
+            resource.data.updatedAt is timestamp
+            && data.updatedAt == resource.data.updatedAt
+            && data.diff(resource.data).affectedKeys()
+              .hasOnly([
+                'latestUploadStatus',
+                'historyUploadStatus',
+                'gpsStatus',
+                'networkStatus',
+                'statusUpdatedAt'
+              ])
+          )
+        )
+        && data.locationSource == 'fused';
+    }
+
+    function validOwnLocationStop(phone) {
+      return signedIn()
+        && activeUser()
+        && callerRole() in ['head', 'technician']
+        && callerPhone() == phone
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['sharingEnabled', 'sharingStatus', 'statusUpdatedAt'])
+        && request.resource.data.sharingEnabled == false
+        && request.resource.data.sharingStatus in [
+          'stopped',
+          'permission_disabled'
+        ]
+        && request.resource.data.statusUpdatedAt == request.time;
+    }
+
+    function validLocationSyncStatus(phone) {
+      return signedIn()
+        && activeUser()
+        && callerRole() in ['head', 'technician']
+        && callerPhone() == phone
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'latestUploadStatus',
+            'historyUploadStatus',
+            'gpsStatus',
+            'networkStatus',
+            'statusUpdatedAt'
+          ])
+        && request.resource.data.latestUploadStatus
+          in ['pending', 'uploaded', 'failed']
+        && request.resource.data.historyUploadStatus
+          in ['pending', 'uploaded', 'failed']
+        && request.resource.data.gpsStatus in ['acquired', 'unavailable']
+        && request.resource.data.networkStatus in ['available', 'unavailable']
+        && request.resource.data.statusUpdatedAt == request.time;
+    }
+
+    function attendanceEmployee() {
+      return activeUser()
+        && callerRole() in ['head', 'technician'];
+    }
+
+    function activeManagedEmployee(phone) {
+      let profile = get(
+        /databases/$(database)/documents/users/$(phone)
+      );
+      return profile.data.get('active', false) == true
+        && profile.data.get('role', '') in ['head', 'technician'];
+    }
+
+    function validOwnerAttendanceCreate(employeePhone, date) {
+      return owner()
+        && activeManagedEmployee(employeePhone)
+        && date.matches('\\d{4}-\\d{2}-\\d{2}')
+        && request.resource.data.keys().hasOnly([
+          'employee',
+          'employeeName',
+          'role',
+          'date',
+          'status',
+          'trackingStatus',
+          'workSessionId',
+          'createdAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'employee',
+          'employeeName',
+          'role',
+          'date',
+          'status',
+          'trackingStatus',
+          'workSessionId',
+          'createdAt'
+        ])
+        && request.resource.data.employee == employeePhone
+        && request.resource.data.employeeName
+          == get(/databases/$(database)/documents/users/$(employeePhone)).data.name
+        && request.resource.data.role
+          == get(/databases/$(database)/documents/users/$(employeePhone)).data.role
+        && request.resource.data.date == date
+        && request.resource.data.status
+          in ['Present', 'Half-Day', 'Absent', 'Paid Leave']
+        && request.resource.data.trackingStatus == 'not_required'
+        && validWorkSessionId(request.resource.data.workSessionId)
+        && request.resource.data.createdAt == request.time;
+    }
+
+    function validOwnerAttendanceUpdate(employeePhone, date) {
+      return owner()
+        && activeManagedEmployee(employeePhone)
+        && request.resource.data.employee == employeePhone
+        && request.resource.data.employeeName
+          == get(/databases/$(database)/documents/users/$(employeePhone)).data.name
+        && request.resource.data.role
+          == get(/databases/$(database)/documents/users/$(employeePhone)).data.role
+        && request.resource.data.date == date
+        && request.resource.data.status
+          in ['Present', 'Half-Day', 'Absent', 'Paid Leave']
+        && request.resource.data.trackingStatus == 'not_required'
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'employeeName',
+            'role',
+            'status',
+            'trackingStatus',
+            'checkedOutAt'
+          ]);
+    }
+
+    function attendanceSessionContainsCapture(
+      phone,
+      date,
+      capturedAt,
+      workSessionId
+    ) {
+      let attendance = get(
+        /databases/$(database)/documents/attendance/$(phone)/records/$(date)
+      ).data;
+      return request.auth != null
+        && request.auth.token.phone_number == phone
+        && capturedAt is timestamp
+        && capturedAt <= request.time
+        && date is string
+        && date.matches('\\d{4}-\\d{2}-\\d{2}')
+        && validWorkSessionId(workSessionId)
+        && attendance.status in ['Present', 'Checked Out']
+        && attendance.createdAt is timestamp
+        && attendance.workSessionId == workSessionId
+        && capturedAt >= attendance.createdAt
+        && (
+          (
+            attendance.trackingStatus == 'active'
+            && attendance.status == 'Present'
+          )
+          || (
+            attendance.trackingStatus == 'checked_out'
+            && attendance.checkedOutAt is timestamp
+            && capturedAt <= attendance.checkedOutAt
+          )
+        );
+    }
+
+    function jobEmployee() {
+      return activeUser()
+        && callerRole() in ['head', 'technician'];
+    }
+
+    function validJobCreate() {
+      return request.resource.data.keys().hasOnly([
+          'employee',
+          'employeeName',
+          'role',
+          'date',
+          'title',
+          'category',
+          'workType',
+          'assignmentType',
+          'customerName',
+          'customerPhone',
+          'customerEmail',
+          'site',
+          'type',
+          'address',
+          'city',
+          'area',
+          'pincode',
+          'latitude',
+          'longitude',
+          'siteContact',
+          'siteContactPhone',
+          'requirements',
+          'materialsRequired',
+          'priority',
+          'startDate',
+          'deadline',
+          'status',
+          'work',
+          'description',
+          'instructions',
+          'remarks',
+          'members',
+          'memberNames',
+          'files',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'employee',
+          'employeeName',
+          'role',
+          'date',
+          'title',
+          'category',
+          'workType',
+          'assignmentType',
+          'customerName',
+          'customerPhone',
+          'customerEmail',
+          'site',
+          'type',
+          'address',
+          'city',
+          'area',
+          'pincode',
+          'latitude',
+          'longitude',
+          'siteContact',
+          'siteContactPhone',
+          'requirements',
+          'materialsRequired',
+          'priority',
+          'startDate',
+          'deadline',
+          'status',
+          'work',
+          'description',
+          'instructions',
+          'remarks',
+          'members',
+          'memberNames',
+          'files',
+          'createdAt',
+          'updatedAt'
+        ])
+        && request.resource.data.employee == callerPhone()
+        && request.resource.data.employeeName == callerName()
+        && request.resource.data.role == 'owner'
+        && request.resource.data.date is string
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.category in [
+          'CCTV', 'Internet', 'Wi-Fi', 'Audio-Video', 'Other'
+        ]
+        && request.resource.data.workType in [
+          'Installation', 'Maintenance', 'Repair', 'Inspection', 'Other'
+        ]
+        && request.resource.data.assignmentType in ['Individual', 'Group']
+        && request.resource.data.customerName is string
+        && request.resource.data.customerName.size() > 0
+        && request.resource.data.customerPhone is string
+        && request.resource.data.customerPhone.size() >= 7
+        && request.resource.data.customerEmail is string
+        && request.resource.data.site is string
+        && request.resource.data.site.size() > 0
+        && request.resource.data.type in ['Headquarter', 'Outstation']
+        && request.resource.data.address is string
+        && request.resource.data.city is string
+        && request.resource.data.area is string
+        && request.resource.data.pincode is string
+        && request.resource.data.latitude is string
+        && request.resource.data.longitude is string
+        && request.resource.data.siteContact is string
+        && request.resource.data.siteContactPhone is string
+        && request.resource.data.requirements is string
+        && request.resource.data.materialsRequired is string
+        && request.resource.data.priority in ['Low', 'Normal', 'High', 'Urgent']
+        && request.resource.data.startDate is string
+        && request.resource.data.deadline is string
+        && request.resource.data.status in ['Draft', 'Pending']
+        && request.resource.data.work is list
+        && request.resource.data.work.size() > 0
+        && request.resource.data.description is string
+        && request.resource.data.instructions is string
+        && request.resource.data.remarks is string
+        && request.resource.data.members is list
+        && (
+          request.resource.data.status == 'Draft'
+          || request.resource.data.members.size() > 0
+        )
+        && request.resource.data.members.size() <= 50
+        && (
+          request.resource.data.members.size() == 0
+          || (
+            request.resource.data.assignmentType == 'Individual'
+            && request.resource.data.members.size() == 1
+          )
+          || (
+            request.resource.data.assignmentType == 'Group'
+            && request.resource.data.members.size() >= 2
+          )
+        )
+        && request.resource.data.memberNames is map
+        && request.resource.data.memberNames.keys()
+          .hasOnly(request.resource.data.members)
+        && request.resource.data.memberNames.keys()
+          .hasAll(request.resource.data.members)
+        && request.resource.data.files is list
+        && request.resource.data.files.size() == 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validJobDraftUpdate() {
+      return owner()
+        && resource.data.status == 'Draft'
+        && request.resource.data.status in ['Draft', 'Pending']
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'title',
+            'category',
+            'workType',
+            'assignmentType',
+            'customerName',
+            'customerPhone',
+            'customerEmail',
+            'site',
+            'type',
+            'address',
+            'city',
+            'area',
+            'pincode',
+            'latitude',
+            'longitude',
+            'siteContact',
+            'siteContactPhone',
+            'requirements',
+            'materialsRequired',
+            'priority',
+            'startDate',
+            'deadline',
+            'status',
+            'work',
+            'description',
+            'instructions',
+            'remarks',
+            'members',
+            'memberNames',
+            'updatedAt'
+          ])
+        && request.resource.data.title is string
+        && request.resource.data.title.size() > 0
+        && request.resource.data.category in [
+          'CCTV', 'Internet', 'Wi-Fi', 'Audio-Video', 'Other'
+        ]
+        && request.resource.data.workType in [
+          'Installation', 'Maintenance', 'Repair', 'Inspection', 'Other'
+        ]
+        && request.resource.data.assignmentType in ['Individual', 'Group']
+        && request.resource.data.customerName is string
+        && request.resource.data.customerName.size() > 0
+        && request.resource.data.customerPhone is string
+        && request.resource.data.customerPhone.size() >= 7
+        && request.resource.data.customerEmail is string
+        && request.resource.data.site is string
+        && request.resource.data.site.size() > 0
+        && request.resource.data.type in ['Headquarter', 'Outstation']
+        && request.resource.data.address is string
+        && request.resource.data.city is string
+        && request.resource.data.area is string
+        && request.resource.data.pincode is string
+        && request.resource.data.latitude is string
+        && request.resource.data.longitude is string
+        && request.resource.data.siteContact is string
+        && request.resource.data.siteContactPhone is string
+        && request.resource.data.requirements is string
+        && request.resource.data.materialsRequired is string
+        && request.resource.data.priority in ['Low', 'Normal', 'High', 'Urgent']
+        && request.resource.data.startDate is string
+        && request.resource.data.deadline is string
+        && request.resource.data.work is list
+        && request.resource.data.work.size() > 0
+        && request.resource.data.description is string
+        && request.resource.data.instructions is string
+        && request.resource.data.remarks is string
+        && request.resource.data.members is list
+        && request.resource.data.members.size() <= 50
+        && (
+          request.resource.data.status == 'Draft'
+          || request.resource.data.members.size() > 0
+        )
+        && (
+          request.resource.data.members.size() == 0
+          || (
+            request.resource.data.assignmentType == 'Individual'
+            && request.resource.data.members.size() == 1
+          )
+          || (
+            request.resource.data.assignmentType == 'Group'
+            && request.resource.data.members.size() >= 2
+          )
+        )
+        && request.resource.data.memberNames is map
+        && request.resource.data.memberNames.keys()
+          .hasOnly(request.resource.data.members)
+        && request.resource.data.memberNames.keys()
+          .hasAll(request.resource.data.members)
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validJobCancellation() {
+      return owner()
+        && resource.data.get('status', '') in ['Draft', 'Pending', 'Assigned']
+        && !('startedAt' in resource.data)
+        && request.resource.data.status == 'Cancelled'
+        && request.resource.data.cancelReason is string
+        && request.resource.data.cancelReason.size() > 0
+        && request.resource.data.cancelReason.size() <= 2000
+        && request.resource.data.cancelledBy == callerPhone()
+        && request.resource.data.cancelledByName == callerName()
+        && request.resource.data.cancelledAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'status',
+            'cancelReason',
+            'cancelledBy',
+            'cancelledByName',
+            'cancelledAt',
+            'updatedAt'
+          ]);
+    }
+
+    function jobDocument(jobId) {
+      return get(
+        /databases/$(database)/documents/jobs/$(jobId)
+      ).data;
+    }
+
+    function jobDocumentAfter(jobId) {
+      return getAfter(
+        /databases/$(database)/documents/jobs/$(jobId)
+      ).data;
+    }
+
+    function validJobResponse() {
+      return jobEmployee()
+        && callerPhone() in resource.data.get('members', [])
+        && resource.data.get('status', '') in ['Pending', 'Assigned', 'In Progress']
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['responses', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.responses is map
+        && request.resource.data.responses.keys()
+          .hasOnly(resource.data.get('members', []))
+        && request.resource.data.responses.get(callerPhone(), '')
+          in ['Accepted', 'Rejected']
+        && (
+          resource.data.get('status', '') != 'In Progress'
+          || request.resource.data.responses.get(callerPhone(), '') == 'Accepted'
+        )
+        && resource.data.get('responses', {}).get(callerPhone(), 'Pending')
+          == 'Pending'
+        && request.resource.data.responses.diff(
+          resource.data.get('responses', {})
+        ).affectedKeys().hasOnly([callerPhone()]);
+    }
+
+    function validJobProgressUpdate() {
+      let existingProgress = resource.data.get('memberProgress', {});
+      let submittedProgress = request.resource.data.get('memberProgress', {});
+      let previousEntries = existingProgress.get(callerPhone(), {}).get('entries', []);
+      let submittedEntries = submittedProgress.get(callerPhone(), {}).get('entries', []);
+      let latest = submittedEntries.size() > 0
+        ? submittedEntries[submittedEntries.size() - 1]
+        : {};
+      return jobEmployee()
+        && callerPhone() in resource.data.get('members', [])
+        && resource.data.get('status', '') == 'In Progress'
+        && resource.data.get('memberStarts', {}).get(callerPhone(), {}).size() > 0
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['memberProgress', 'updatedAt'])
+        && submittedProgress is map
+        && submittedProgress.keys().hasOnly(resource.data.get('members', []))
+        && submittedProgress.diff(existingProgress)
+          .affectedKeys().hasOnly([callerPhone()])
+        && submittedEntries is list
+        && submittedEntries.size() == previousEntries.size() + 1
+        && submittedEntries.size() <= 50
+        && latest.keys().hasOnly(['note', 'employeeName', 'updatedAt'])
+        && latest.note is string
+        && latest.note.size() > 0
+        && latest.note.size() <= 2000
+        && latest.employeeName == callerName()
+        && latest.updatedAt is timestamp
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validJobStart() {
+      return jobEmployee()
+        && callerPhone() in resource.data.get('members', [])
+        && resource.data.get('status', '')
+          in ['Pending', 'Assigned', 'In Progress', 'Rework Required']
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'status',
+            'startedAt',
+            'startedBy',
+            'startedByName',
+            'startedByRole',
+            'memberStarts',
+            'responses',
+            'updatedAt'
+          ])
+        && request.resource.data.status == 'In Progress'
+        && (
+          (
+            resource.data.get('status', '') == 'In Progress'
+            && request.resource.data.startedAt == resource.data.startedAt
+            && request.resource.data.startedBy == resource.data.startedBy
+            && request.resource.data.startedByName == resource.data.startedByName
+            && request.resource.data.startedByRole == resource.data.startedByRole
+          )
+          || (
+            resource.data.get('status', '') != 'In Progress'
+            && request.resource.data.startedAt == request.time
+            && request.resource.data.startedBy == callerPhone()
+            && request.resource.data.startedByName == callerName()
+            && request.resource.data.startedByRole == callerRole()
+          )
+        )
+        && request.resource.data.memberStarts is map
+        && request.resource.data.memberStarts.keys()
+          .hasOnly(resource.data.get('members', []))
+        && request.resource.data.memberStarts.get(callerPhone(), {}).get('startedAt', null)
+          == request.time
+        && request.resource.data.memberStarts.get(callerPhone(), {}).get('employeeName', '')
+          == callerName()
+        && request.resource.data.memberStarts.get(callerPhone(), {}).get('role', '')
+          == callerRole()
+        && (
+          request.resource.data.memberStarts.diff(
+            resource.data.get('memberStarts', {})
+          ).affectedKeys().hasOnly([callerPhone()])
+          || (
+            resource.data.get('status', '') == 'Rework Required'
+            && request.resource.data.memberStarts.keys()
+              .hasOnly([callerPhone()])
+          )
+        )
+        && (
+          resource.data.get('status', '') == 'Rework Required'
+          || resource.data.get('memberStarts', {}).get(callerPhone(), {}).size() == 0
+        )
+        && request.resource.data.responses is map
+        && request.resource.data.responses.get(callerPhone(), '') == 'In Progress'
+        && request.resource.data.responses.keys()
+          .hasOnly(resource.data.get('members', []))
+        && request.resource.data.responses.diff(
+          resource.data.get('responses', {})
+        ).affectedKeys().hasOnly([callerPhone()])
+        && request.resource.data.updatedAt == request.time
+        && (
+          resource.data.get('status', '') == 'Rework Required'
+          || resource.data.get('responses', {}).get(callerPhone(), '') == 'Accepted'
+        );
+    }
+
+    function validCompletionImagePath(path, jobId, attemptId) {
+      return path is string
+        && path.matches(
+          '^job-completions/' + jobId + '/' + attemptId + '/[0-9a-f-]{36}$'
+        );
+    }
+
+    function validCompletionImagePaths(paths, jobId, attemptId) {
+      return attemptId is string
+        && attemptId.matches('[0-9a-f-]{36}')
+        && paths is list
+        && paths.size() >= 1
+        && paths.size() <= 10
+        && validCompletionImagePath(paths[0], jobId, attemptId)
+        && (paths.size() <= 1
+          || validCompletionImagePath(paths[1], jobId, attemptId))
+        && (paths.size() <= 2
+          || validCompletionImagePath(paths[2], jobId, attemptId))
+        && (paths.size() <= 3
+          || validCompletionImagePath(paths[3], jobId, attemptId))
+        && (paths.size() <= 4
+          || validCompletionImagePath(paths[4], jobId, attemptId))
+        && (paths.size() <= 5
+          || validCompletionImagePath(paths[5], jobId, attemptId))
+        && (paths.size() <= 6
+          || validCompletionImagePath(paths[6], jobId, attemptId))
+        && (paths.size() <= 7
+          || validCompletionImagePath(paths[7], jobId, attemptId))
+        && (paths.size() <= 8
+          || validCompletionImagePath(paths[8], jobId, attemptId))
+        && (paths.size() <= 9
+          || validCompletionImagePath(paths[9], jobId, attemptId));
+    }
+
+    function validCompletionImageMetadataItem(image, path) {
+      return image is map
+        && image.keys().hasOnly([
+          'path',
+          'fileName',
+          'contentType',
+          'sizeBytes'
+        ])
+        && image.keys().hasAll([
+          'path',
+          'fileName',
+          'contentType',
+          'sizeBytes'
+        ])
+        && image.path == path
+        && image.fileName is string
+        && image.fileName.size() > 0
+        && image.fileName.size() <= 120
+        && image.contentType in [
+          'image/jpeg',
+          'image/png',
+          'image/webp',
+          'image/heic',
+          'image/heif',
+          'image/avif'
+        ]
+        && image.sizeBytes is int
+        && image.sizeBytes > 0
+        && image.sizeBytes <= 5242880;
+    }
+
+    function validCompletionImageMetadata(metadata, paths) {
+      return paths is list
+        && paths.size() >= 1
+        && paths.size() <= 10
+        && metadata is list
+        && metadata.size() == paths.size()
+        && validCompletionImageMetadataItem(metadata[0], paths[0])
+        && (paths.size() <= 1
+          || validCompletionImageMetadataItem(metadata[1], paths[1]))
+        && (paths.size() <= 2
+          || validCompletionImageMetadataItem(metadata[2], paths[2]))
+        && (paths.size() <= 3
+          || validCompletionImageMetadataItem(metadata[3], paths[3]))
+        && (paths.size() <= 4
+          || validCompletionImageMetadataItem(metadata[4], paths[4]))
+        && (paths.size() <= 5
+          || validCompletionImageMetadataItem(metadata[5], paths[5]))
+        && (paths.size() <= 6
+          || validCompletionImageMetadataItem(metadata[6], paths[6]))
+        && (paths.size() <= 7
+          || validCompletionImageMetadataItem(metadata[7], paths[7]))
+        && (paths.size() <= 8
+          || validCompletionImageMetadataItem(metadata[8], paths[8]))
+        && (paths.size() <= 9
+          || validCompletionImageMetadataItem(metadata[9], paths[9]));
+    }
+
+    function validCompletionSummary(completion, jobId) {
+      return completion is map
+        && completion.keys().hasOnly([
+          'attemptId',
+          'attemptNumber',
+          'workPerformed',
+          'problemIdentified',
+          'solutionProvided',
+          'remarks',
+          'materialsUsed',
+          'sparePartsUsed',
+          'customerFeedback',
+          'customerConfirmed',
+          'imagePaths',
+          'imageMetadata',
+          'submittedBy',
+          'submittedByName',
+          'submittedByRole',
+          'submittedAt'
+        ])
+        && completion.keys().hasAll([
+          'attemptId',
+          'attemptNumber',
+          'workPerformed',
+          'problemIdentified',
+          'solutionProvided',
+          'remarks',
+          'materialsUsed',
+          'sparePartsUsed',
+          'customerFeedback',
+          'customerConfirmed',
+          'imagePaths',
+          'imageMetadata',
+          'submittedBy',
+          'submittedByName',
+          'submittedByRole',
+          'submittedAt'
+        ])
+        && completion.attemptId is string
+        && completion.attemptId.matches('[0-9a-f-]{36}')
+        && completion.attemptNumber is int
+        && validCompletionImagePaths(
+          completion.imagePaths,
+          jobId,
+          completion.attemptId
+        )
+        && validCompletionImageMetadata(
+          completion.imageMetadata,
+          completion.imagePaths
+        )
+        && completion.workPerformed is string
+        && completion.workPerformed.size() > 0
+        && completion.workPerformed.size() <= 5000
+        && completion.problemIdentified is string
+        && completion.problemIdentified.size() > 0
+        && completion.problemIdentified.size() <= 3000
+        && completion.solutionProvided is string
+        && completion.solutionProvided.size() > 0
+        && completion.solutionProvided.size() <= 5000
+        && completion.remarks is string
+        && completion.remarks.size() > 0
+        && completion.remarks.size() <= 2000
+        && completion.materialsUsed is string
+        && completion.materialsUsed.size() <= 2000
+        && completion.sparePartsUsed is string
+        && completion.sparePartsUsed.size() <= 2000
+        && completion.customerFeedback is string
+        && completion.customerFeedback.size() <= 2000
+        && completion.customerConfirmed is bool
+        && completion.submittedBy == callerPhone()
+        && completion.submittedByName == callerName()
+        && completion.submittedByRole == callerRole()
+        && completion.submittedAt == request.time;
+    }
+
+    function validCompletionSubmission(jobId) {
+      return jobEmployee()
+        && callerPhone() in resource.data.get('members', [])
+        && resource.data.get('status', '') == 'In Progress'
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'status',
+            'completion',
+            'completionAttemptCount',
+            'approval',
+            'updatedAt'
+          ])
+        && request.resource.data.status == 'Completion Submitted'
+        && validCompletionSummary(request.resource.data.completion, jobId)
+        && request.resource.data.completionAttemptCount
+          == resource.data.get('completionAttemptCount', 0) + 1
+        && request.resource.data.completion.attemptNumber
+          == request.resource.data.completionAttemptCount
+        && request.resource.data.approval is map
+        && request.resource.data.approval.keys().hasOnly(['status'])
+        && request.resource.data.approval.status == 'Pending'
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function validApprovalSummary(approval, action) {
+      return approval is map
+        && (
+          (
+            action == 'APPROVE'
+            && approval.keys().hasOnly([
+              'status', 'approvedBy', 'approvedByName', 'approvedAt', 'remarks'
+            ])
+            && approval.keys().hasAll([
+              'status', 'approvedBy', 'approvedByName', 'approvedAt', 'remarks'
+            ])
+            && approval.status == 'Approved'
+            && approval.approvedBy == callerPhone()
+            && approval.approvedByName == callerName()
+            && approval.approvedAt == request.time
+            && approval.remarks is string
+            && approval.remarks.size() <= 2000
+          )
+          || (
+            action == 'REJECT'
+            && approval.keys().hasOnly([
+              'status', 'rejectedBy', 'rejectedByName', 'rejectedAt',
+              'rejectionReason', 'reworkInstructions', 'remarks'
+            ])
+            && approval.keys().hasAll([
+              'status', 'rejectedBy', 'rejectedByName', 'rejectedAt',
+              'rejectionReason', 'reworkInstructions', 'remarks'
+            ])
+            && approval.status == 'Rejected'
+            && approval.rejectedBy == callerPhone()
+            && approval.rejectedByName == callerName()
+            && approval.rejectedAt == request.time
+            && approval.rejectionReason is string
+            && approval.rejectionReason.size() > 0
+            && approval.rejectionReason.size() <= 2000
+            && approval.reworkInstructions is string
+            && approval.reworkInstructions.size() > 0
+            && approval.reworkInstructions.size() <= 3000
+            && approval.remarks is string
+            && approval.remarks.size() <= 2000
+          )
+          || (
+            action == 'REOPEN'
+            && approval.keys().hasOnly([
+              'status', 'reopenedBy', 'reopenedByName', 'reopenedAt', 'reopenReason'
+            ])
+            && approval.keys().hasAll([
+              'status', 'reopenedBy', 'reopenedByName', 'reopenedAt', 'reopenReason'
+            ])
+            && approval.status == 'Reopened'
+            && approval.reopenedBy == callerPhone()
+            && approval.reopenedByName == callerName()
+            && approval.reopenedAt == request.time
+            && approval.reopenReason is string
+            && approval.reopenReason.size() > 0
+            && approval.reopenReason.size() <= 2000
+          )
+        );
+    }
+
+    function validJobReview(jobId, action) {
+      return owner()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly([
+            'status',
+            'approval',
+            'updatedAt',
+            'completedAt',
+            'completedBy',
+            'completedByPhone',
+            'completedByName',
+            'completedByRole',
+            'completionDescription'
+          ])
+        && request.resource.data.updatedAt == request.time
+        && (
+          (
+            action in ['APPROVE', 'REJECT']
+            && resource.data.get('status', '') == 'Completion Submitted'
+            && resource.data.get('completion', {}).get('submittedBy', '')
+              in resource.data.get('members', [])
+            && resource.data.get('completion', {}).get('attemptNumber', 0)
+              == resource.data.get('completionAttemptCount', 0)
+            && (
+              (
+                resource.data.completion.keys().hasAny(['attemptId'])
+                && exists(
+                  /databases/$(database)/documents/jobs/$(jobId)/completionAttempts/$(resource.data.completion.attemptId)
+                )
+                && get(
+                  /databases/$(database)/documents/jobs/$(jobId)/completionAttempts/$(resource.data.completion.attemptId)
+                ).data.get('submittedBy', '')
+                  == resource.data.completion.submittedBy
+              )
+              || (
+                !resource.data.completion.keys().hasAny(['attemptId'])
+                && exists(
+                  /databases/$(database)/documents/jobs/$(jobId)/completionAttempts/$('attempt-' + resource.data.completion.attemptNumber)
+                )
+                && get(
+                  /databases/$(database)/documents/jobs/$(jobId)/completionAttempts/$('attempt-' + resource.data.completion.attemptNumber)
+                ).data.get('submittedBy', '')
+                  == resource.data.completion.submittedBy
+              )
+            )
+            && request.resource.data.status
+              == (action == 'APPROVE' ? 'Completed' : 'Rework Required')
+            && validApprovalSummary(request.resource.data.approval, action)
+            && (
+              (
+                action == 'APPROVE'
+                && request.resource.data.completedAt == request.time
+                && request.resource.data.completedBy
+                  == resource.data.completion.submittedBy
+                && request.resource.data.completedByPhone
+                  == resource.data.completion.submittedBy
+                && request.resource.data.completedByName
+                  == resource.data.completion.submittedByName
+                && request.resource.data.completedByRole
+                  == resource.data.completion.submittedByRole
+                && request.resource.data.completionDescription
+                  == resource.data.completion.workPerformed
+              )
+              || (
+                action == 'REJECT'
+                && request.resource.data.diff(resource.data).affectedKeys()
+                  .hasOnly(['status', 'approval', 'updatedAt'])
+              )
+            )
+          )
+          || (
+            action == 'REOPEN'
+            && resource.data.get('status', '') == 'Completed'
+            && request.resource.data.status == 'Rework Required'
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['status', 'approval', 'updatedAt'])
+            && validApprovalSummary(request.resource.data.approval, action)
+          )
+        );
+    }
+
+    function validCompletionAttempt(jobId, attemptId) {
+      return jobEmployee()
+        && callerPhone() in jobDocument(jobId).get('members', [])
+        && request.resource.data.keys().hasOnly([
+          'jobId',
+          'attemptId',
+          'attemptNumber',
+          'workPerformed',
+          'problemIdentified',
+          'solutionProvided',
+          'remarks',
+          'materialsUsed',
+          'sparePartsUsed',
+          'customerFeedback',
+          'customerConfirmed',
+          'imagePaths',
+          'imageMetadata',
+          'submittedBy',
+          'submittedByName',
+          'submittedByRole',
+          'submittedAt',
+          'status'
+        ])
+        && request.resource.data.keys().hasAll([
+          'jobId',
+          'attemptId',
+          'attemptNumber',
+          'workPerformed',
+          'problemIdentified',
+          'solutionProvided',
+          'remarks',
+          'materialsUsed',
+          'sparePartsUsed',
+          'customerFeedback',
+          'customerConfirmed',
+          'imagePaths',
+          'imageMetadata',
+          'submittedBy',
+          'submittedByName',
+          'submittedByRole',
+          'submittedAt',
+          'status'
+        ])
+        && request.resource.data.jobId == jobId
+        && request.resource.data.attemptId == attemptId
+        && attemptId.matches('[0-9a-f-]{36}')
+        && request.resource.data.attemptNumber is int
+        && validCompletionImagePaths(
+          request.resource.data.imagePaths,
+          jobId,
+          attemptId
+        )
+        && validCompletionImageMetadata(
+          request.resource.data.imageMetadata,
+          request.resource.data.imagePaths
+        )
+        && request.resource.data.workPerformed is string
+        && request.resource.data.problemIdentified is string
+        && request.resource.data.solutionProvided is string
+        && request.resource.data.remarks is string
+        && request.resource.data.materialsUsed is string
+        && request.resource.data.sparePartsUsed is string
+        && request.resource.data.customerFeedback is string
+        && request.resource.data.customerConfirmed is bool
+        && request.resource.data.submittedBy == callerPhone()
+        && request.resource.data.submittedByName == callerName()
+        && request.resource.data.submittedByRole == callerRole()
+        && request.resource.data.submittedAt == request.time
+        && request.resource.data.status == 'Submitted'
+        && jobDocumentAfter(jobId).get('status', '') == 'Completion Submitted'
+        && jobDocumentAfter(jobId).get('completionAttemptCount', 0)
+          == request.resource.data.attemptNumber
+        && jobDocumentAfter(jobId).get('completion', {}).get('attemptId', '')
+          == attemptId
+        && jobDocumentAfter(jobId).get('completion', {}).get('submittedBy', '')
+          == callerPhone()
+        && jobDocumentAfter(jobId).get('completion', {}).get('attemptNumber', 0)
+          == request.resource.data.attemptNumber
+        && jobDocumentAfter(jobId).completion.workPerformed
+          == request.resource.data.workPerformed
+        && jobDocumentAfter(jobId).completion.problemIdentified
+          == request.resource.data.problemIdentified
+        && jobDocumentAfter(jobId).completion.solutionProvided
+          == request.resource.data.solutionProvided
+        && jobDocumentAfter(jobId).completion.remarks
+          == request.resource.data.remarks
+        && jobDocumentAfter(jobId).completion.materialsUsed
+          == request.resource.data.materialsUsed
+        && jobDocumentAfter(jobId).completion.sparePartsUsed
+          == request.resource.data.sparePartsUsed
+        && jobDocumentAfter(jobId).completion.customerFeedback
+          == request.resource.data.customerFeedback
+        && jobDocumentAfter(jobId).completion.customerConfirmed
+          == request.resource.data.customerConfirmed
+        && jobDocumentAfter(jobId).completion.imagePaths
+          == request.resource.data.imagePaths
+        && jobDocumentAfter(jobId).completion.imageMetadata
+          == request.resource.data.imageMetadata
+        && jobDocumentAfter(jobId).completion.submittedByName
+          == request.resource.data.submittedByName
+        && jobDocumentAfter(jobId).completion.submittedByRole
+          == request.resource.data.submittedByRole
+        && jobDocumentAfter(jobId).completion.submittedAt
+          == request.resource.data.submittedAt;
+    }
+
+    function validJobAudit(jobId) {
+      return (owner() || jobEmployee())
+        && request.resource.data.keys().hasOnly([
+          'action',
+          'previousStatus',
+          'newStatus',
+          'userName',
+          'userPhone',
+          'userRole',
+          'at',
+          'remarks'
+        ])
+        && request.resource.data.keys().hasAll([
+          'action',
+          'previousStatus',
+          'newStatus',
+          'userName',
+          'userPhone',
+          'userRole',
+          'at',
+          'remarks'
+        ])
+        && request.resource.data.previousStatus
+          == jobDocument(jobId).get('status', '')
+        && request.resource.data.newStatus
+          == jobDocumentAfter(jobId).get('status', '')
+        && request.resource.data.userName == callerName()
+        && request.resource.data.userPhone == callerPhone()
+        && request.resource.data.userRole == callerRole()
+        && request.resource.data.at == request.time
+        && request.resource.data.remarks is string
+        && request.resource.data.remarks.size() <= 8000
+        && (
+          (
+            jobEmployee()
+            && callerPhone() in jobDocument(jobId).get('members', [])
+            && request.resource.data.action == 'JOB_STARTED'
+            && request.resource.data.previousStatus in ['Pending', 'Assigned']
+            && request.resource.data.newStatus == 'In Progress'
+            && jobDocumentAfter(jobId).get('startedBy', '') == callerPhone()
+          )
+          || (
+            jobEmployee()
+            && callerPhone() in jobDocument(jobId).get('members', [])
+            && request.resource.data.action == 'REWORK_STARTED'
+            && request.resource.data.previousStatus == 'Rework Required'
+            && request.resource.data.newStatus == 'In Progress'
+            && jobDocumentAfter(jobId).get('startedBy', '') == callerPhone()
+          )
+          || (
+            jobEmployee()
+            && callerPhone() in jobDocument(jobId).get('members', [])
+            && request.resource.data.action == 'JOB_MEMBER_STARTED'
+            && request.resource.data.previousStatus == 'In Progress'
+            && request.resource.data.newStatus == 'In Progress'
+            && jobDocumentAfter(jobId).get('memberStarts', {})
+              .get(callerPhone(), {}).get('startedAt', null) == request.time
+          )
+          || (
+            jobEmployee()
+            && callerPhone() in jobDocument(jobId).get('members', [])
+            && request.resource.data.action == 'PROGRESS_UPDATED'
+            && request.resource.data.previousStatus == 'In Progress'
+            && request.resource.data.newStatus == 'In Progress'
+            && jobDocumentAfter(jobId).get('memberProgress', {})
+              .get(callerPhone(), {}).get('entries', [])
+              .size() > 0
+            && jobDocumentAfter(jobId).get('memberProgress', {})
+              .get(callerPhone(), {}).get('entries', [])
+              [jobDocumentAfter(jobId).get('memberProgress', {})
+                .get(callerPhone(), {}).get('entries', []).size() - 1].note
+              == request.resource.data.remarks
+          )
+          || (
+            jobEmployee()
+            && callerPhone() in jobDocument(jobId).get('members', [])
+            && request.resource.data.action
+              in ['COMPLETION_SUBMITTED', 'COMPLETION_RESUBMITTED']
+            && request.resource.data.previousStatus == 'In Progress'
+            && request.resource.data.newStatus == 'Completion Submitted'
+            && jobDocumentAfter(jobId).get('completion', {}).get('submittedBy', '')
+              == callerPhone()
+          )
+          || (
+            owner()
+            && request.resource.data.action in ['JOB_DRAFT_EDITED', 'JOB_ASSIGNED']
+            && request.resource.data.previousStatus == 'Draft'
+            && request.resource.data.newStatus
+              == jobDocumentAfter(jobId).get('status', '')
+            && request.resource.data.newStatus in ['Draft', 'Pending']
+          )
+          || (
+            owner()
+            && request.resource.data.action == 'JOB_CANCELLED'
+            && request.resource.data.previousStatus in ['Draft', 'Pending', 'Assigned']
+            && request.resource.data.newStatus == 'Cancelled'
+            && jobDocumentAfter(jobId).get('cancelledBy', '') == callerPhone()
+          )
+          || (
+            owner()
+            && request.resource.data.action == 'COMPLETION_APPROVED'
+            && request.resource.data.previousStatus == 'Completion Submitted'
+            && request.resource.data.newStatus == 'Completed'
+            && jobDocumentAfter(jobId).get('approval', {}).get('approvedBy', '')
+              == callerPhone()
+          )
+          || (
+            owner()
+            && request.resource.data.action == 'COMPLETION_REJECTED'
+            && request.resource.data.previousStatus == 'Completion Submitted'
+            && request.resource.data.newStatus == 'Rework Required'
+            && jobDocumentAfter(jobId).get('approval', {}).get('rejectedBy', '')
+              == callerPhone()
+          )
+          || (
+            owner()
+            && request.resource.data.action == 'JOB_REOPENED'
+            && request.resource.data.previousStatus == 'Completed'
+            && request.resource.data.newStatus == 'Rework Required'
+            && jobDocumentAfter(jobId).get('approval', {}).get('reopenedBy', '')
+              == callerPhone()
+          )
+        );
+    }
+
+    function validApprovalHistory(jobId) {
+      return owner()
+        && request.resource.data.keys().hasOnly([
+          'action',
+          'status',
+          'previousStatus',
+          'newStatus',
+          'userName',
+          'userPhone',
+          'userRole',
+          'at',
+          'remarks',
+          'attemptNumber'
+        ])
+        && request.resource.data.keys().hasAll([
+          'action',
+          'status',
+          'previousStatus',
+          'newStatus',
+          'userName',
+          'userPhone',
+          'userRole',
+          'at',
+          'remarks',
+          'attemptNumber'
+        ])
+        && request.resource.data.userName == callerName()
+        && request.resource.data.userPhone == callerPhone()
+        && request.resource.data.userRole == callerRole()
+        && request.resource.data.at == request.time
+        && request.resource.data.remarks is string
+        && request.resource.data.remarks.size() <= 8000
+        && request.resource.data.attemptNumber is int
+        && request.resource.data.attemptNumber
+          == jobDocumentAfter(jobId).get('completionAttemptCount', 0)
+        && request.resource.data.status
+          == jobDocumentAfter(jobId).get('approval', {}).get('status', '')
+        && request.resource.data.previousStatus
+          == jobDocument(jobId).get('status', '')
+        && request.resource.data.newStatus
+          == jobDocumentAfter(jobId).get('status', '')
+        && (
+          (
+            request.resource.data.action == 'COMPLETION_APPROVED'
+            && request.resource.data.status == 'Approved'
+            && request.resource.data.previousStatus == 'Completion Submitted'
+            && request.resource.data.newStatus == 'Completed'
+          )
+          || (
+            request.resource.data.action == 'COMPLETION_REJECTED'
+            && request.resource.data.status == 'Rejected'
+            && request.resource.data.previousStatus == 'Completion Submitted'
+            && request.resource.data.newStatus == 'Rework Required'
+          )
+          || (
+            request.resource.data.action == 'JOB_REOPENED'
+            && request.resource.data.status == 'Reopened'
+            && request.resource.data.previousStatus == 'Completed'
+            && request.resource.data.newStatus == 'Rework Required'
+          )
+        );
+    }
+
+    match /users/{phone} {
+      allow get: if owner()
+        || (signedIn() && callerPhone() == phone);
+      allow list: if owner()
+        || (
+          attendanceEmployee()
+          && resource.data.get('active', false) == true
+          && resource.data.get('role', '') in ['head', 'technician']
+        );
+
+      allow create: if owner()
+        && phone != callerPhone()
+        && phone.matches('\\+[1-9][0-9]{7,14}')
+        && request.resource.data.keys().hasAll(['name', 'role', 'active'])
+        && request.resource.data.keys().hasOnly(['name', 'role', 'active'])
+        && request.resource.data.name is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.role in ['head', 'technician']
+        && request.resource.data.active is bool;
+
+      function employeeProfile(data) {
+        return data.get('role', '') in [
+          'head',
+          'head technician',
+          'head tech',
+          'headtechnician',
+          'headtech',
+          'technician',
+          'tech'
+        ];
+      }
+
+      allow update: if owner()
+        && phone != callerPhone()
+        && employeeProfile(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['name', 'role', 'active'])
+        && request.resource.data.get('name', '') is string
+        && request.resource.data.name.size() > 0
+        && request.resource.data.name.size() <= 100
+        && request.resource.data.role in ['head', 'technician']
+        && request.resource.data.active is bool;
+
+      allow delete: if owner()
+        && phone != callerPhone()
+        && employeeProfile(resource.data);
+    }
+
+    match /attendance/{employeePhone}/records/{date} {
+      allow read: if owner()
+        || (attendanceEmployee() && callerPhone() == employeePhone);
+
+      allow create: if validOwnerAttendanceCreate(employeePhone, date)
+        || (attendanceEmployee()
+        && callerPhone() == employeePhone
+        && request.resource.data.keys().hasOnly([
+          'employee',
+          'employeeName',
+          'role',
+          'date',
+          'status',
+          'trackingStatus',
+          'workSessionId',
+          'createdAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'employee',
+          'employeeName',
+          'role',
+          'date',
+          'status',
+          'trackingStatus',
+          'workSessionId',
+          'createdAt'
+        ])
+        && request.resource.data.employee == callerPhone()
+        && request.resource.data.employeeName == callerName()
+        && request.resource.data.role == callerRole()
+        && request.resource.data.date == date
+        && (
+          (
+            request.resource.data.status == 'Present'
+            && request.resource.data.trackingStatus == 'active'
+          )
+          || (
+            request.resource.data.status in ['Half-Day', 'Absent']
+            && request.resource.data.trackingStatus == 'not_required'
+          )
+        )
+        && validWorkSessionId(request.resource.data.workSessionId)
+        && request.resource.data.createdAt == request.time);
+
+      allow update: if validOwnerAttendanceUpdate(employeePhone, date)
+        || (attendanceEmployee()
+          && callerPhone() == employeePhone
+          && resource.data.status == 'Present'
+          && resource.data.get('trackingStatus', 'active') == 'active'
+          && request.resource.data.status == 'Checked Out'
+          && request.resource.data.trackingStatus == 'checked_out'
+          && request.resource.data.checkedOutAt == request.time
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['status', 'trackingStatus', 'checkedOutAt']));
+
+      allow delete: if false;
+    }
+
+    match /jobs/{jobId} {
+      allow get, list: if owner()
+        || (
+          jobEmployee()
+          && callerPhone() in resource.data.get('members', [])
+        );
+
+      allow create: if owner() && validJobCreate();
+
+      allow update: if validJobDraftUpdate()
+        || validJobCancellation()
+        || validJobResponse()
+        || validJobProgressUpdate()
+        || validJobStart()
+        || validCompletionSubmission(jobId)
+        || validJobReview(jobId, 'APPROVE')
+        || validJobReview(jobId, 'REJECT')
+        || validJobReview(jobId, 'REOPEN');
+
+      allow delete: if false;
+
+      match /completionAttempts/{attemptId} {
+        allow read: if owner()
+          || (
+            jobEmployee()
+            && callerPhone() in jobDocument(jobId).get('members', [])
+          );
+        allow create: if validCompletionAttempt(jobId, attemptId);
+        allow update, delete: if false;
+      }
+
+      match /auditHistory/{eventId} {
+        allow read: if owner()
+          || (
+            jobEmployee()
+            && callerPhone() in jobDocument(jobId).get('members', [])
+          );
+        allow create: if validJobAudit(jobId);
+        allow update, delete: if false;
+      }
+
+      match /approvalHistory/{eventId} {
+        allow read: if owner()
+          || (
+            jobEmployee()
+            && callerPhone() in jobDocument(jobId).get('members', [])
+          );
+        allow create: if validApprovalHistory(jobId);
+        allow update, delete: if false;
+      }
+    }
+
+    match /employeeLocations/{phone} {
+      allow get: if owner()
+        || (signedIn() && activeUser() && callerPhone() == phone);
+      allow list: if owner();
+      allow create: if request.resource.data.sharingEnabled == true
+        && validEmployeeLocation(phone);
+      allow update: if (
+          request.resource.data.sharingEnabled == true
+          && validEmployeeLocation(phone)
+        )
+        || (
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['sharingEnabled', 'sharingStatus', 'statusUpdatedAt'])
+          && validOwnLocationStop(phone)
+        )
+        || (
+          request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly([
+              'latestUploadStatus',
+              'historyUploadStatus',
+              'gpsStatus',
+              'networkStatus',
+              'statusUpdatedAt'
+            ])
+          && validLocationSyncStatus(phone)
+        );
+      allow delete: if false;
+    }
+
+    match /locationHistory/{phone}/records/{recordId} {
+      function validLocationHistoryRecord() {
+        return signedIn()
+          && activeUser()
+          && callerRole() in ['head', 'technician']
+          && callerPhone() == phone
+          && recordId.matches('[0-9a-f-]{36}')
+          && request.resource.data.keys().hasOnly([
+            'employeeId',
+            'latitude',
+            'longitude',
+            'accuracy',
+            'capturedAt',
+            'uploadedAt',
+            'jobId',
+            'workSessionId',
+            'attendanceDate'
+          ])
+          && request.resource.data.keys().hasAll([
+            'employeeId',
+            'latitude',
+            'longitude',
+            'accuracy',
+            'capturedAt',
+            'uploadedAt',
+            'jobId',
+            'workSessionId',
+            'attendanceDate'
+          ])
+          && request.resource.data.employeeId == phone
+          && request.resource.data.latitude is number
+          && request.resource.data.latitude >= -90
+          && request.resource.data.latitude <= 90
+          && request.resource.data.longitude is number
+          && request.resource.data.longitude >= -180
+          && request.resource.data.longitude <= 180
+          && request.resource.data.accuracy is number
+          && request.resource.data.accuracy >= 0
+          && request.resource.data.accuracy <= 10000
+          && request.resource.data.capturedAt is timestamp
+          && request.resource.data.uploadedAt == request.time
+          && request.resource.data.attendanceDate is string
+          && request.resource.data.attendanceDate.matches('\\d{4}-\\d{2}-\\d{2}')
+          && validWorkSessionId(request.resource.data.workSessionId)
+          && attendanceSessionContainsCapture(
+            phone,
+            request.resource.data.attendanceDate,
+            request.resource.data.capturedAt,
+            request.resource.data.workSessionId
+          )
+          && request.resource.data.jobId is string
+          && (
+            request.resource.data.jobId == ''
+            || (
+              exists(
+                /databases/$(database)/documents/jobs/$(request.resource.data.jobId)
+              )
+              && callerPhone()
+                in get(
+                  /databases/$(database)/documents/jobs/$(request.resource.data.jobId)
+                ).data.get('members', [])
+            )
+          );
+      }
+
+      allow get, list: if owner()
+        || (signedIn() && activeUser() && callerPhone() == phone);
+      allow create: if validLocationHistoryRecord();
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
